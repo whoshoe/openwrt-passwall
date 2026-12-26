@@ -6,6 +6,14 @@ WORKFLOW_PATH="${WORKFLOW_PATH:-.github/workflows/Compile all packages.yml}"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 FORCE_REBUILD="${FORCE_REBUILD:-false}"
+TMP_BODY=""
+
+cleanup() {
+  if [ -n "${TMP_BODY:-}" ] && [ -f "$TMP_BODY" ]; then
+    rm -f "$TMP_BODY"
+  fi
+}
+trap cleanup EXIT
 
 extract_version() {
   if [ ! -f "$MAKEFILE_PATH" ]; then
@@ -216,9 +224,7 @@ check_remote() {
     tags+=("v${version}")
   fi
 
-  local tmp_body
-  tmp_body=$(mktemp)
-  trap 'rm -f "$tmp_body"' RETURN
+  TMP_BODY=$(mktemp)
 
   local curl_headers=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
   if [ -n "$GITHUB_TOKEN" ]; then
@@ -228,7 +234,7 @@ check_remote() {
   local tag url http_code
   for tag in "${tags[@]}"; do
     url="https://api.github.com/repos/${REPO}/releases/tags/${tag}"
-    http_code=$(curl -sS --retry 3 --retry-delay 5 "${curl_headers[@]}" -o "$tmp_body" -w "%{http_code}" "$url")
+    http_code=$(curl -sS --retry 3 --retry-delay 5 "${curl_headers[@]}" -o "$TMP_BODY" -w "%{http_code}" "$url")
 
     if [ "$http_code" = "404" ]; then
       echo "No release found for tag '${tag}' (HTTP 404)."
@@ -237,13 +243,13 @@ check_remote() {
 
     if [ "$http_code" != "200" ]; then
       echo "::error::GitHub API request for '${url}' failed with HTTP ${http_code}:" >&2
-      head -c 500 "$tmp_body" >&2 || true
+      head -c 500 "$TMP_BODY" >&2 || true
       echo "" >&2
       return 1
     fi
 
     local is_draft
-    is_draft=$(jq -r '.draft // false' "$tmp_body")
+    is_draft=$(jq -r '.draft // false' "$TMP_BODY")
     if [ "$is_draft" = "true" ]; then
       echo "Release for tag '${tag}' is still a draft; rebuild needed."
       emit_output "true" "release_is_draft"
@@ -251,7 +257,7 @@ check_remote() {
     fi
 
     local assets
-    assets=$(jq -r '.assets[]? | select((.state // "uploaded") == "uploaded" and (.size // 0) > 0) | .name' "$tmp_body")
+    assets=$(jq -r '.assets[]? | select((.state // "uploaded") == "uploaded" and (.size // 0) > 0) | .name' "$TMP_BODY")
 
     local missing=()
     if ! printf '%s\n' "$assets" | grep -Eq '^luci-app-passwall.*\.(apk|ipk)$'; then
