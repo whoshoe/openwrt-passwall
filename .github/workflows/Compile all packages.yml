@@ -15,6 +15,11 @@ on:
         description: 'OpenWrt release version (e.g. 25.12.6, snapshots; empty = latest stable)'
         required: false
         default: ''
+      force_rebuild:
+        description: 'Force rebuild even if a complete release already exists'
+        type: boolean
+        required: false
+        default: false
 env:
   TZ: Asia/Shanghai
   passwall: ${{ github.repository }}
@@ -25,6 +30,10 @@ env:
 permissions:
   contents: write
   actions: write
+
+concurrency:
+  group: compile-all-packages-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   job_check:
@@ -46,29 +55,14 @@ jobs:
       - name: Check version
         id: check_version
         env:
-          url_tags: https://api.github.com/repos/${{ env.passwall }}/releases/latest
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ env.passwall }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild || 'false' }}
         run: |
-          cd luci-app-passwall
-          latest_version=$(awk -F ':=' '/^PKG_VERSION:=|^PKG_RELEASE:=/ {print $2}' Makefile | sed ':a;N;s/\$(PKG_VERSION)-//;s/\n$//;s/\n/-/;ba')
-          echo "latest_version=${latest_version}" >> $GITHUB_OUTPUT
-
+          set -euo pipefail
           prerelease=$([ "${{ github.ref_name }}" == "main" ] && echo false || echo true)
-          echo "prerelease=${prerelease}" >> $GITHUB_OUTPUT
-
-          remote_latest_version=$(wget -qO- -t1 -T2 ${{env.url_tags}} | jq -r '.tag_name')
-
-          if [ -z "$remote_latest_version" ] || [ "$remote_latest_version" = "null" ]; then
-            echo "Failed to fetch remote tags"
-            echo "has_update=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-          echo "Remote latest: $remote_latest_version"
-
-          if [ "$latest_version" = "$remote_latest_version" ]; then
-            echo "has_update=false" >> $GITHUB_OUTPUT
-          else
-            echo "has_update=true" >> $GITHUB_OUTPUT
-          fi
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/check_release.sh
 
       - name: Resolve OpenWrt release version
         id: resolve_openwrt
@@ -96,26 +90,6 @@ jobs:
           echo "Resolved OpenWrt base URL: ${base_url}"
           echo "version=${openwrt_version}" >> "$GITHUB_OUTPUT"
           echo "base_url=${base_url}" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare release
-        if: steps.check_version.outputs.has_update == 'true'
-        run: |
-          echo "## :mega:Update content" >> release.txt
-          echo "![](https://img.shields.io/github/downloads/${{ env.passwall }}/${{steps.check_version.outputs.latest_version}}/total?style=flat-square)" >> release.txt
-          echo "### Passwall Info" >> release.txt
-          echo "**:minidisc: Passwall Version: ${{steps.check_version.outputs.latest_version}}**" >> release.txt
-          touch release.txt
-
-      - name: Generate new tag & release
-        if: steps.check_version.outputs.has_update == 'true'
-        uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{steps.check_version.outputs.latest_version}}
-          target_commitish: ${{ github.ref_name }}
-          prerelease: ${{steps.check_version.outputs.prerelease}}
-          body_path: release.txt
 
 
   job_build_passwall:
@@ -265,17 +239,25 @@ jobs:
           mkdir upload
           mv bin/packages/*/passwall/luci-* upload/
           cd upload
+          shopt -s nullglob
+          app_pkgs=(luci-app-passwall*)
+          i18n_pkgs=(luci-i18n-passwall*)
+          if [ "${#app_pkgs[@]}" -eq 0 ] || [ ! -s "${app_pkgs[0]}" ] || [ "${#i18n_pkgs[@]}" -eq 0 ] || [ ! -s "${i18n_pkgs[0]}" ]; then
+            echo "::error::Missing or empty luci-app-passwall / luci-i18n-passwall packages in upload/"
+            ls -la
+            exit 1
+          fi
           echo "status=success" >> $GITHUB_OUTPUT
           echo "FIRMWARE=$PWD" >> $GITHUB_ENV
 
-      - name: Upload passwall ipks to release
-        uses: softprops/action-gh-release@v2
+      - name: Upload passwall luci artifact
+        uses: actions/upload-artifact@v4
         if: steps.compile.outputs.status == 'success'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{needs.job_check.outputs.passwall_version}}
-          files: ${{ env.FIRMWARE }}/*
+          name: passwall-luci-${{ matrix.platform }}
+          path: ${{ env.FIRMWARE }}/*
+          if-no-files-found: error
+          retention-days: 1
 
 
   job_auto_compile:
@@ -560,8 +542,26 @@ jobs:
               done
           done
 
+          missing_prefixes=()
+          for prefix in ${{ env.package_release }}; do
+              matches=(tmp_upload/"$prefix"*)
+              if [ "${#matches[@]}" -eq 0 ]; then
+                  missing_prefixes+=("$prefix")
+              fi
+          done
+          if [ "${#missing_prefixes[@]}" -gt 0 ]; then
+              echo "::error::Missing compiled packages for ${{ matrix.platform }}: ${missing_prefixes[*]}"
+              ls -la tmp_upload/
+              exit 1
+          fi
+
           mkdir upload
-          zip -jr upload/passwall_packages_${{ matrix.ver }}_${{ matrix.platform }}.zip tmp_upload/*
+          zip_path="upload/passwall_packages_${{ matrix.ver }}_${{ matrix.platform }}.zip"
+          zip -jr "$zip_path" tmp_upload/*
+          if [ ! -s "$zip_path" ]; then
+              echo "::error::Created package archive is missing or empty: $zip_path"
+              exit 1
+          fi
 
           echo "FIRMWARE=$PWD" >> $GITHUB_ENV
           echo "status=success" >> $GITHUB_OUTPUT
@@ -592,15 +592,85 @@ jobs:
           touch release.txt
           echo "status=success" >> $GITHUB_OUTPUT
 
-      - name: Upload firmware to release
-        uses: softprops/action-gh-release@v2
+      - name: Upload package archive artifact
+        uses: actions/upload-artifact@v4
         if: steps.info.outputs.status == 'success'
+        with:
+          name: passwall-packages-${{ matrix.platform }}
+          path: ${{ env.FIRMWARE }}/upload/passwall_packages_${{ matrix.ver }}_${{ matrix.platform }}.zip
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@v4
+        if: steps.info.outputs.status == 'success'
+        with:
+          name: passwall-release-notes-${{ matrix.platform }}
+          path: ${{ env.FIRMWARE }}/release.txt
+          if-no-files-found: error
+          retention-days: 1
+
+
+  job_release:
+    name: Publish release
+    needs: [job_check, job_build_passwall, job_auto_compile]
+    if: needs.job_check.outputs.has_update == 'true' && needs.job_build_passwall.result == 'success' && needs.job_auto_compile.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Assemble and verify release assets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release_assets
+
+          luci_files=(downloaded/passwall-luci-*/luci-*)
+          pkg_zips=(downloaded/passwall-packages-*/passwall_packages_*.zip)
+
+          if [ "${#luci_files[@]}" -eq 0 ] || [ "${#pkg_zips[@]}" -eq 0 ]; then
+            echo "::error::Missing downloaded artifacts (luci=${#luci_files[@]}, zips=${#pkg_zips[@]})"
+            find downloaded -maxdepth 3 -ls || true
+            exit 1
+          fi
+
+          cp -f "${luci_files[@]}" release_assets/
+          cp -f "${pkg_zips[@]}" release_assets/
+
+          notes_files=(downloaded/passwall-release-notes-*/release.txt)
+          if [ "${#notes_files[@]}" -gt 0 ]; then
+            cp -f "${notes_files[0]}" release.txt
+          else
+            {
+              echo "## :mega:Update content"
+              echo "**:minidisc: Passwall Version: ${{ needs.job_check.outputs.passwall_version }}**"
+            } > release.txt
+          fi
+
+          bash .github/scripts/check_release.sh --verify-dir release_assets
+          ls -lh release_assets/
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{needs.job_check.outputs.passwall_version}}
-          body_path: ${{ env.FIRMWARE }}/release.txt
-          files: ${{ env.FIRMWARE }}/upload/*
+          tag_name: ${{ needs.job_check.outputs.passwall_version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ needs.job_check.outputs.prerelease }}
+          draft: false
+          body_path: release.txt
+          files: release_assets/*
+          fail_on_unmatched_files: true
 
 
 
