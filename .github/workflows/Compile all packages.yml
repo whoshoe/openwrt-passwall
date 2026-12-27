@@ -643,8 +643,9 @@ jobs:
             exit 1
           fi
 
-          cp -f "${luci_files[@]}" release_assets/
-          cp -f "${pkg_zips[@]}" release_assets/
+          for f in "${luci_files[@]}" "${pkg_zips[@]}"; do
+            cp -f "$f" release_assets/
+          done
 
           notes_files=(downloaded/passwall-release-notes-*/release.txt)
           if [ "${#notes_files[@]}" -gt 0 ]; then
