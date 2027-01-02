@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           openwrt_version=$(printf '%s' "${INPUT_OPENWRT_VERSION:-}" | tr -d '[:space:]')
           if [ -z "$openwrt_version" ]; then
-            openwrt_version=$(curl -fsSL --retry 3 --retry-delay 5 "https://downloads.openwrt.org/.versions.json" | jq -r '.stable_version // empty')
+            openwrt_version=$(curl --http1.1 -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 "https://downloads.openwrt.org/.versions.json" | jq -r '.stable_version // empty')
           fi
 
           if [ "$openwrt_version" = "snapshots" ] || [ "$openwrt_version" = "snapshot" ]; then
@@ -138,7 +138,7 @@ jobs:
           host_arch=$(uname -m)
           sdk_base_url="${OPENWRT_BASE_URL}/targets/${OPENWRT_TARGET}"
           echo "Fetching SDK checksums from ${sdk_base_url}/sha256sums"
-          curl -fsSL --retry 3 --retry-delay 5 "${sdk_base_url}/sha256sums" -o sha256sums
+          curl --http1.1 -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 "${sdk_base_url}/sha256sums" -o sha256sums
 
           file_name=$(awk -v arch="$host_arch" '{
             sub(/\r$/, "")
@@ -158,7 +158,7 @@ jobs:
 
           sdk_url="${sdk_base_url}/${file_name}"
           echo "Downloading OpenWrt SDK: ${sdk_url}"
-          curl -fsSL --retry 3 --retry-delay 5 -o "$file_name" "$sdk_url"
+          curl --http1.1 -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "$file_name" "$sdk_url"
 
           echo "Verifying SHA256 checksum for ${file_name}"
           awk -v target="$file_name" '{
@@ -367,7 +367,7 @@ jobs:
           host_arch=$(uname -m)
           sdk_base_url="${OPENWRT_BASE_URL}/targets/${OPENWRT_TARGET}"
           echo "Fetching SDK checksums from ${sdk_base_url}/sha256sums"
-          curl -fsSL --retry 3 --retry-delay 5 "${sdk_base_url}/sha256sums" -o sha256sums
+          curl --http1.1 -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 "${sdk_base_url}/sha256sums" -o sha256sums
 
           file_name=$(awk -v arch="$host_arch" '{
             sub(/\r$/, "")
@@ -387,7 +387,7 @@ jobs:
 
           sdk_url="${sdk_base_url}/${file_name}"
           echo "Downloading OpenWrt SDK: ${sdk_url}"
-          curl -fsSL --retry 3 --retry-delay 5 -o "$file_name" "$sdk_url"
+          curl --http1.1 -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "$file_name" "$sdk_url"
 
           echo "Verifying SHA256 checksum for ${file_name}"
           awk -v target="$file_name" '{
